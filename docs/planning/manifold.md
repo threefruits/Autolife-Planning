@@ -201,6 +201,17 @@ Let the gripper translate anywhere but fix its orientation exactly:
   <source src="../../assets/constrained_orientation_lock.mp4" type="video/mp4">
 </video>
 
+## BIT* with projected constraints
+
+`bitstar` can plan with one scalar projected constraint, with or without soft
+costs. Higher-codimension constraints and intersections retain a compatibility
+error; use `rrtc` or `rrtstar` for those cases. For path-length optimization BIT*
+uses rejection-based informed sampling
+through the projected state sampler, rather than a direct Euclidean ellipsoid
+sampler. Constraint projection and VAMP collision checks remain active during
+sampling, motion validation and interpolation. Rejection sampling has a bounded
+attempt count so near-optimal paths do not prevent deadline checks.
+
 ## How to plug it into a planner
 
 ```python

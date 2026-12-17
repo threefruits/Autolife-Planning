@@ -20,6 +20,8 @@
 #include <ompl/base/ConstrainedSpaceInformation.h>
 #include <ompl/base/Constraint.h>
 #include <ompl/base/OptimizationObjective.h>
+#include <ompl/base/objectives/PathLengthOptimizationObjective.h>
+#include <ompl/base/samplers/informed/RejectionInfSampler.h>
 #include <ompl/base/SpaceInformation.h>
 #include <ompl/base/spaces/RealVectorStateSpace.h>
 #include <ompl/base/spaces/constraint/ConstrainedStateSpace.h>
@@ -88,6 +90,24 @@
 namespace autolife {
 
 namespace og = ompl::geometric;
+
+// A direct Euclidean informed sampler bypasses manifold projection.  BIT*
+// can instead use OMPL's generic rejection sampler, whose default state
+// sampler is supplied by ProjectedStateSpace and keeps samples constrained.
+class ProjectedPathLengthObjective : public ob::PathLengthOptimizationObjective {
+ public:
+  explicit ProjectedPathLengthObjective(const ob::SpaceInformationPtr &si)
+      : ob::PathLengthOptimizationObjective(si) {}
+
+  auto allocInformedStateSampler(const ob::ProblemDefinitionPtr &problem,
+                                unsigned int max_calls) const
+      -> ob::InformedSamplerPtr override {
+    // Keep a nearly optimal, tiny informed subset from trapping a sampler
+    // call past BIT*'s cooperative planning deadline.
+    return std::make_shared<ob::RejectionInfSampler>(problem,
+                                                    std::min(max_calls, 128u));
+  }
+};
 
 struct PlanResult {
   bool solved;
@@ -262,6 +282,12 @@ class OmplVampPlanner {
     const bool constrained = !constraints_.empty();
     if (constrained) {
       reject_incompatible_planner(planner_name);
+      if (planner_name == "bitstar" &&
+          (constraints_.size() != 1 || constraints_[0]->getCoDimension() != 1)) {
+        throw std::invalid_argument(
+            "BIT* projected planning currently supports one scalar constraint; "
+            "use rrtc or rrtstar for higher-codimension constraint intersections.");
+      }
       // Both endpoints must already lie on the constraint manifold —
       // we don't run a manifold IK on them.  This catches the common
       // foot-gun where the user computes a target pose from FK on a
@@ -282,6 +308,9 @@ class OmplVampPlanner {
     // harmless.
     if (!cost_libs_.empty()) {
       ss.setOptimizationObjective(build_objective(si));
+    } else if (constrained && planner_name == "bitstar") {
+      ss.setOptimizationObjective(
+          std::make_shared<ProjectedPathLengthObjective>(si));
     }
 
     ob::ScopedState<> ompl_start(active_space);
@@ -837,11 +866,11 @@ class OmplVampPlanner {
     }
   }
 
-  // ProjectedStateSpace only supports single-tree planners — batch
-  // / informed-tree variants don't go through manifold projection.
+  // BIT* is supported using projected rejection sampling above.  Other
+  // informed planners still require their own constraint-compatible setup.
   static void reject_incompatible_planner(const std::string &name) {
     static const std::vector<std::string> bad = {
-        "bitstar",  "abitstar",   "aitstar",  "eitstar",
+        "abitstar",   "aitstar",  "eitstar",
         "blitstar", "fmt",        "bfmt",     "informed_rrtstar",
         "rrtsharp", "rrtxstatic", "strrtstar"};
     for (const auto &b : bad) {
@@ -849,7 +878,7 @@ class OmplVampPlanner {
         throw std::invalid_argument(
             "Planner '" + name +
             "' is incompatible with constrained planning.  Use one of: "
-            "rrtc, rrt, rrtstar, prm, prmstar, kpiece, bkpiece, lbkpiece, "
+            "rrtc, rrt, rrtstar, bitstar, prm, prmstar, kpiece, bkpiece, lbkpiece, "
             "est, biest, sbl, stride.");
       }
     }
